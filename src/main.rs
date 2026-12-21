@@ -1,16 +1,19 @@
 mod canvas;
 use canvas::view::{CanvasView, ToggleDrawLine, TogglePan, ToggleSelect};
 use gpui::{
-	App, AppContext, Bounds, Context,KeyBinding, QuitMode, TaskExt, Window, WindowBounds, WindowOptions, px, size,
+	App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, TaskExt, Window, WindowBounds, WindowOptions, px, size,
 };
 use gpui_platform::application;
 
-fn create_canvas(_cx: &mut Context<CanvasView>) -> CanvasView {
-    CanvasView::new()
+fn create_canvas(cx: &mut Context<CanvasView>) -> CanvasView {
+    CanvasView::new(cx)
 }
 
-fn build_root_view(_window: &mut Window, cx: &mut App) -> gpui::Entity<CanvasView> {
-    cx.new(create_canvas)
+fn build_root_view(window: &mut Window, cx: &mut App) -> gpui::Entity<CanvasView> {
+    let view = cx.new(create_canvas);
+    let focus_handle = view.read(cx).focus_handle(cx);
+    window.focus(&focus_handle, cx);
+    view
 }
 
 fn on_app_launch(cx: &mut App) {

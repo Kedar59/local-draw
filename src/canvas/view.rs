@@ -1,7 +1,8 @@
 use super::data::{CanvasData, Shape, Tool, PointerEvent};
 use gpui::{
-    actions, canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent, Window,
+    actions, canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, FocusHandle,
+    Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    Point, ScrollEvent, Window,
 };
 
 actions!(canvas, [TogglePan, ToggleDrawLine, ToggleSelect]);
@@ -11,24 +12,40 @@ pub struct CanvasView {
     is_panning: bool,
     last_mouse_pos: Point<Pixels>,
     tool: Tool,
+    draft_shape: Option<Shape>,
+    focus_handle: FocusHandle,
+}
+
+impl Focusable for CanvasView {
+    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 impl CanvasView {
-    pub fn new() -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             data: CanvasData::default(),
             is_panning: false,
             last_mouse_pos: Point::new(px(0.0), px(0.0)),
             tool: Tool::Pan,
+            draft_shape: None,
+            focus_handle: cx.focus_handle(),
         }
     }
-
+    
+    fn screen_to_world_px(&self, pos: Point<Pixels>) -> Point<f32> {
+        self.data
+            .screen_to_world(point(f32::from(pos.x), f32::from(pos.y)))
+    }
+    
     fn handle_mouse_down(
         &mut self,
         event: &MouseDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focus_handle.focus(window, cx);
         self.dispatch_pointer(PointerEvent::Down(event), cx);
     }
     
@@ -82,17 +99,29 @@ impl CanvasView {
     
     fn handle_draw_line(&mut self, event: PointerEvent<'_>, cx: &mut Context<Self>) {
         match event {
-            PointerEvent::Down(_e) => {
-                // Convert e.position to world coords and start a draft line
+            PointerEvent::Down(e) => {
+            	let start = self.screen_to_world_px(e.position);
+                self.draft_shape = Some(Shape::Line { start, end: start });
                 cx.notify();
             }
-            PointerEvent::Move(_e) => {
-                // Update the draft line's end point if currently drawing
-                cx.notify();
+            PointerEvent::Move(e) => {
+                let new_end = self.screen_to_world_px(e.position);
+                if let Some(Shape::Line { end, .. }) = &mut self.draft_shape {
+                    *end = new_end;
+                    cx.notify();
+                }
             }
-            PointerEvent::Up(_e) => {
-                // Finalize the line and push it to self.data
-                cx.notify();
+            PointerEvent::Up(e) => {
+            	let final_end = self.screen_to_world_px(e.position);
+                if let Some(Shape::Line { start, .. }) = self.draft_shape.take() {
+                    if start != final_end {
+                        self.data.shapes.push(Shape::Line {
+                        	start,
+                            end: final_end,
+                        });
+                    }
+                    cx.notify();
+                }
             }
         }
     }
@@ -132,23 +161,67 @@ impl CanvasView {
     }
     fn toggle_pan(&mut self, _:&TogglePan,_window: &mut Window,cx: &mut Context<Self>){
     	self.tool = Tool::Pan;
+     	self.draft_shape = None;
      	cx.notify();
     }
     fn toggle_draw_line(&mut self, _:&ToggleDrawLine,_window: &mut Window,cx: &mut Context<Self>){
     	self.tool = Tool::DrawLine;
+     	self.draft_shape = None;
      	cx.notify();
     }
     fn toggle_select(&mut self, _: &ToggleSelect, _window: &mut Window, cx: &mut Context<Self>) {
         self.tool = Tool::Select;
+        self.draft_shape = None;
         cx.notify();
     }
     fn _draw_canvas(&mut self, _bounds: gpui::Bounds<Pixels>, _window: &mut Window) {
         // Apply screen_point = (world_point * self.data.zoom) + self.data.offset when painting here
     }
 
+    fn paint_shape(
+        shape: &Shape,
+        to_screen: &impl Fn(Point<f32>) -> Point<Pixels>,
+        zoom: f32,
+        window: &mut Window,
+    ) {
+        match shape {
+            Shape::Rect {
+                origin,
+                width,
+                height,
+            } => {
+                let rect = Bounds::new(
+                    to_screen(*origin),
+                    size(px(width * zoom), px(height * zoom)),
+                );
+                window.paint_quad(fill(rect, rgb(0x3b82f6)));
+            }
+            Shape::Line { start, end } => {
+                let mut path_builder = PathBuilder::stroke(px(3.0 * zoom));
+                path_builder.move_to(to_screen(*start));
+                path_builder.line_to(to_screen(*end));
+                if let Ok(path) = path_builder.build() {
+                    window.paint_path(path, rgb(0x22c55e));
+                }
+            }
+            Shape::Freehand { points } => {
+                if let Some((first, rest)) = points.split_first() {
+                    let mut path_builder = PathBuilder::stroke(px(2.0 * zoom));
+                    path_builder.move_to(to_screen(*first));
+                    for p in rest {
+                        path_builder.line_to(to_screen(*p));
+                    }
+                    if let Ok(path) = path_builder.build() {
+                        window.paint_path(path, rgb(0xf59e0b));
+                    }
+                }
+            }
+        }
+    }
+
     fn paint_canvas(
         bounds: Bounds<Pixels>,
-        data: CanvasData,
+        (data, draft_shape): (CanvasData, Option<Shape>),
         window: &mut Window,
         _cx: &mut gpui::App,
     ) {
@@ -160,39 +233,11 @@ impl CanvasView {
         };
 
         for shape in &data.shapes {
-            match shape {
-                Shape::Rect {
-                    origin,
-                    width,
-                    height,
-                } => {
-                    let rect = Bounds::new(
-                        to_screen(*origin),
-                        size(px(width * zoom), px(height * zoom)),
-                    );
-                    window.paint_quad(fill(rect, rgb(0x3b82f6)));
-                }
-                Shape::Line { start, end } => {
-                    let mut path_builder = PathBuilder::stroke(px(3.0 * zoom));
-                    path_builder.move_to(to_screen(*start));
-                    path_builder.line_to(to_screen(*end));
-                    if let Ok(path) = path_builder.build() {
-                        window.paint_path(path, rgb(0x22c55e));
-                    }
-                }
-                Shape::Freehand { points } => {
-                    if let Some((first, rest)) = points.split_first() {
-                        let mut path_builder = PathBuilder::stroke(px(2.0 * zoom));
-                        path_builder.move_to(to_screen(*first));
-                        for p in rest {
-                            path_builder.line_to(to_screen(*p));
-                        }
-                        if let Ok(path) = path_builder.build() {
-                            window.paint_path(path, rgb(0xf59e0b));
-                        }
-                    }
-                }
-            }
+            Self::paint_shape(shape, &to_screen, zoom, window);
+        }
+
+        if let Some(draft) = &draft_shape {
+            Self::paint_shape(draft, &to_screen, zoom, window);
         }
     }
 }
@@ -201,6 +246,7 @@ impl Render for CanvasView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.data.zoom;
         let canvas_data = self.data.clone();
+        let draft_shape = self.draft_shape.clone();
 
         // Read-only text box world position & size
         let box_world = point(220.0_f32, 50.0_f32);
@@ -210,7 +256,8 @@ impl Render for CanvasView {
         let box_w = px(180.0 * zoom);
         let box_h = px(60.0 * zoom);
         div()
-        	.key_context("Canvas")
+            .key_context("Canvas")
+            .track_focus(&self.focus_handle)
             .size_full()
             .on_action(cx.listener(Self::toggle_draw_line))
             .on_action(cx.listener(Self::toggle_pan))
@@ -221,7 +268,7 @@ impl Render for CanvasView {
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
             .child(
                 canvas(
-                    move |_bounds, _window, _cx| canvas_data.clone(),
+                    move |_bounds, _window, _cx| (canvas_data.clone(), draft_shape.clone()),
                     Self::paint_canvas,
                 )
                 .size_full(),
@@ -250,7 +297,7 @@ mod tests {
 
     fn open_canvas() -> (TestApp, gpui::TestAppWindow<CanvasView>) {
         let mut app = TestApp::new();
-        let mut window = app.open_window(|_window, _cx| CanvasView::new());
+        let mut window = app.open_window(|_window, cx| CanvasView::new(cx));
         // Initial draw ensures layout bounds & hitboxes exist before simulating events.
         window.draw();
         (app, window)
