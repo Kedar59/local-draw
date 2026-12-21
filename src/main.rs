@@ -1,15 +1,15 @@
 mod canvas;
-use canvas::DrawingCanvas;
+use canvas::CanvasView;
 use gpui::{
     App, AppContext, Bounds,Context, QuitMode, TaskExt, Window, WindowBounds, WindowOptions, px, size,
 };
 use gpui_platform::application;
 
-fn create_canvas(_cx: &mut Context<DrawingCanvas>) -> DrawingCanvas {
-    DrawingCanvas::new()
+fn create_canvas(_cx: &mut Context<CanvasView>) -> CanvasView {
+    CanvasView::new()
 }
 
-fn build_root_view(_window: &mut Window, cx: &mut App) -> gpui::Entity<DrawingCanvas> {
+fn build_root_view(_window: &mut Window, cx: &mut App) -> gpui::Entity<CanvasView> {
     cx.new(create_canvas)
 }
 
