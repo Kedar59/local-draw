@@ -1,7 +1,7 @@
 use super::data::{CanvasData, Shape};
 use gpui::{
     canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent, Window,
 };
 
 pub struct CanvasView {
@@ -92,25 +92,55 @@ impl CanvasView {
     }
 
     fn paint_canvas(
-        bounds: gpui::Bounds<Pixels>,
-        state: (f32, Point<f32>),
+        bounds: Bounds<Pixels>,
+        state: (f32, Point<f32>, Vec<Shape>),
         window: &mut Window,
         _cx: &mut gpui::App,
     ) {
-        let (zoom, offset) = state;
-        // World coordinates & size of the dot
-        let world_pos = point(100.0, 100.0);
-        let world_size = 10.0;
-        // Apply: screen_point = (world_point * zoom) + offset
-        let screen_x = (world_pos.x * zoom) + offset.x;
-        let screen_y = (world_pos.y * zoom) + offset.y;
-        let scaled_size = world_size * zoom;
-
-        let dot = Bounds::new(
-            bounds.origin + point(px(screen_x), px(screen_y)),
-            size(px(scaled_size), px(scaled_size)),
-        );
-        window.paint_quad(fill(dot, rgb(0xffffff)));
+        let (zoom, offset, shapes) = state;
+    
+        let to_screen = |world: Point<f32>| -> Point<Pixels> {
+            bounds.origin + point(
+            	px((world.x * zoom) + offset.x),
+                px((world.y * zoom) + offset.y),
+            )
+        };
+    
+        for shape in shapes {
+            match shape {
+                Shape::Rect {
+                    origin,
+                    width,
+                    height,
+                } => {
+                    let rect = Bounds::new(
+                        to_screen(origin),
+                        size(px(width * zoom), px(height * zoom)),
+                    );
+                    window.paint_quad(fill(rect, rgb(0x3b82f6)));
+                }
+                Shape::Line { start, end } => {
+                    let mut path_builder = PathBuilder::stroke(px(3.0 * zoom));
+                    path_builder.move_to(to_screen(start));
+                    path_builder.line_to(to_screen(end));
+                    if let Ok(path) = path_builder.build() {
+                    window.paint_path(path, rgb(0x22c55e));
+                    }
+                }
+                Shape::Freehand { points } => {
+                    if let Some((first, rest)) = points.split_first() {
+                        let mut path_builder = PathBuilder::stroke(px(2.0 * zoom));
+                        path_builder.move_to(to_screen(*first));
+                        for p in rest {
+                            path_builder.line_to(to_screen(*p));
+                        }
+                        if let Ok(path) = path_builder.build() {
+                            window.paint_path(path, rgb(0xf59e0b));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -118,7 +148,14 @@ impl Render for CanvasView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = self.data.zoom;
         let offset = self.data.offset;
-
+        let shapes = self.data.shapes.clone();
+        
+        // Read-only text box world position & size
+        let box_world = point(220.0_f32, 50.0_f32);
+        let box_x = px((box_world.x * zoom) + offset.x);
+        let box_y = px((box_world.y * zoom) + offset.y);
+        let box_w = px(180.0 * zoom);
+        let box_h = px(60.0 * zoom);
         div()
             .size_full()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
@@ -127,10 +164,22 @@ impl Render for CanvasView {
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
             .child(
                 canvas(
-                    move |_bounds, _window, _cx| (zoom, offset),
+                    move |_bounds, _window, _cx| (zoom, offset,shapes.clone()),
                     Self::paint_canvas,
                 )
                 .size_full(),
+            ).child(
+                div()
+                    .absolute()
+                    .left(box_x)
+                    .top(box_y)
+                    .w(box_w)
+                    .h(box_h)
+                    .p(px(12.0 * zoom))
+                    .bg(rgb(0x1f2937))
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(16.0 * zoom))
+                    .child("Hello Canvas!"),
             )
     }
 }
