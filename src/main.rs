@@ -1,5 +1,5 @@
 mod canvas;
-use canvas::CanvasView;
+use canvas::view::CanvasView;
 use gpui::{
     App, AppContext, Bounds,Context, QuitMode, TaskExt, Window, WindowBounds, WindowOptions, px, size,
 };
