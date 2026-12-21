@@ -8,3 +8,6 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 # gpui = { path = "../gpui/crates/gpui" }
 # gpui_platform = { path = "../gpui/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
