@@ -1,0 +1,10 @@
+[package]
+name = "local-draw"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+# gpui = { path = "../gpui/crates/gpui" }
+# gpui_platform = { path = "../gpui/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
