@@ -1,7 +1,7 @@
 mod canvas;
 use canvas::view::{CanvasView, ToggleDrawLine, TogglePan, ToggleSelect};
 use gpui::{
-	App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, TaskExt, Window, WindowBounds, WindowOptions, px, size,
+	App, AppContext, Bounds, Context, CursorHideMode, Focusable, KeyBinding, QuitMode, TaskExt, Window, WindowBounds, WindowOptions, px, size,
 };
 use gpui_platform::application;
 
@@ -17,6 +17,7 @@ fn build_root_view(window: &mut Window, cx: &mut App) -> gpui::Entity<CanvasView
 }
 
 fn on_app_launch(cx: &mut App) {
+    cx.set_cursor_hide_mode(CursorHideMode::Never);
     let bounds = Bounds::centered(None, size(px(800.0), px(600.0)), cx);
     cx.bind_keys([
         KeyBinding::new("space", TogglePan, Some("Canvas")),

@@ -1,9 +1,11 @@
 use super::data::{CanvasData, Shape, Tool, PointerEvent};
 use gpui::{
-    actions, canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, FocusHandle,
-    Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, ScrollEvent, Window,
+    actions, canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, CursorStyle,
+    FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, Pixels, Point, ScrollEvent, Window,
 };
+
+const HIT_TEST_TOLERANCE_PX: f32 = 6.0;
 
 actions!(canvas, [TogglePan, ToggleDrawLine, ToggleSelect]);
 
@@ -13,6 +15,9 @@ pub struct CanvasView {
     last_mouse_pos: Point<Pixels>,
     tool: Tool,
     draft_shape: Option<Shape>,
+    hovered_shape: Option<usize>,
+    selected_shape: Option<usize>,
+    is_dragging: bool,
     focus_handle: FocusHandle,
 }
 
@@ -30,6 +35,9 @@ impl CanvasView {
             last_mouse_pos: Point::new(px(0.0), px(0.0)),
             tool: Tool::Pan,
             draft_shape: None,
+            hovered_shape: None,
+            selected_shape: None,
+            is_dragging: false,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -75,11 +83,34 @@ impl CanvasView {
         }
     }
     
+    fn current_cursor(&self) -> CursorStyle {
+        match self.tool {
+            Tool::Pan => {
+                if self.is_panning {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                }
+            }
+            Tool::DrawLine => CursorStyle::Crosshair,
+            Tool::Select => {
+                if self.is_dragging {
+                    CursorStyle::ClosedHand
+                } else if self.hovered_shape.is_some() {
+                    CursorStyle::PointingHand
+                } else {
+                    CursorStyle::Arrow
+                }
+            }
+        }
+    }
+    
     fn handle_panning(&mut self, event: PointerEvent<'_>, cx: &mut Context<Self>) {
         match event {
             PointerEvent::Down(e) => {
                 self.is_panning = true;
                 self.last_mouse_pos = e.position;
+                cx.notify();
             }
             PointerEvent::Move(e) => {
                 if !self.is_panning {
@@ -93,6 +124,7 @@ impl CanvasView {
             }
             PointerEvent::Up(_) => {
                 self.is_panning = false;
+                cx.notify();
             }
         }
     }
@@ -128,17 +160,61 @@ impl CanvasView {
 
     fn handle_select(&mut self, event: PointerEvent<'_>, cx: &mut Context<Self>) {
         match event {
-            PointerEvent::Down(_e) => {
-                // Hit-test element under e.position and begin selection/drag
+            PointerEvent::Down(e) => {
+                let world = self.screen_to_world_px(e.position);
+                let hit = self.data.hit_test_shape(world, HIT_TEST_TOLERANCE_PX);
+                self.hovered_shape = hit;
+                self.selected_shape = hit;
+                self.is_dragging = hit.is_some();
+                self.last_mouse_pos = e.position;
+                cx.notify();
             }
-            PointerEvent::Move(_e) => {
-                // If dragging a selected element, update its position
+            PointerEvent::Move(e) => {
+                if self.is_dragging {
+                    if let Some(idx) = self.selected_shape {
+                        if let Some(shape) = self.data.shapes.get_mut(idx) {
+                            let delta_px = e.position - self.last_mouse_pos;
+                            let delta = point(
+                                f32::from(delta_px.x) / self.data.zoom,
+                                f32::from(delta_px.y) / self.data.zoom,
+                            );
+                            shape.translate(delta);
+                            self.last_mouse_pos = e.position;
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                let world = self.screen_to_world_px(e.position);
+                let next = self.data.hit_test_shape(world, HIT_TEST_TOLERANCE_PX);
+                if next != self.hovered_shape {
+                    self.hovered_shape = next;
+                    cx.notify();
+                }
             }
-            PointerEvent::Up(_e) => {
-                // Finish drag / drop element
+            PointerEvent::Up(e) => {
+                if !self.is_dragging {
+                    return;
+                }
+                if let Some(idx) = self.selected_shape {
+                    if let Some(shape) = self.data.shapes.get_mut(idx) {
+                        let delta_px = e.position - self.last_mouse_pos;
+                        let delta = point(
+                            f32::from(delta_px.x) / self.data.zoom,
+                            f32::from(delta_px.y) / self.data.zoom,
+                        );
+                        if delta.x != 0.0 || delta.y != 0.0 {
+                            shape.translate(delta);
+                        }
+                    }
+                }
+                self.is_dragging = false;
+                self.last_mouse_pos = e.position;
+                let world = self.screen_to_world_px(e.position);
+                self.hovered_shape = self.data.hit_test_shape(world, HIT_TEST_TOLERANCE_PX);
+                cx.notify();
             }
         }
-        cx.notify();
     }
     
     fn handle_scroll_wheel(
@@ -162,16 +238,27 @@ impl CanvasView {
     fn toggle_pan(&mut self, _:&TogglePan,_window: &mut Window,cx: &mut Context<Self>){
     	self.tool = Tool::Pan;
      	self.draft_shape = None;
+     	self.hovered_shape = None;
+     	self.selected_shape = None;
+     	self.is_dragging = false;
      	cx.notify();
     }
     fn toggle_draw_line(&mut self, _:&ToggleDrawLine,_window: &mut Window,cx: &mut Context<Self>){
     	self.tool = Tool::DrawLine;
+     	self.is_panning = false;
      	self.draft_shape = None;
+     	self.hovered_shape = None;
+     	self.selected_shape = None;
+     	self.is_dragging = false;
      	cx.notify();
     }
     fn toggle_select(&mut self, _: &ToggleSelect, _window: &mut Window, cx: &mut Context<Self>) {
         self.tool = Tool::Select;
+        self.is_panning = false;
         self.draft_shape = None;
+        self.hovered_shape = None;
+        self.selected_shape = None;
+        self.is_dragging = false;
         cx.notify();
     }
     fn _draw_canvas(&mut self, _bounds: gpui::Bounds<Pixels>, _window: &mut Window) {
@@ -259,6 +346,7 @@ impl Render for CanvasView {
             .key_context("Canvas")
             .track_focus(&self.focus_handle)
             .size_full()
+            .cursor(self.current_cursor())
             .on_action(cx.listener(Self::toggle_draw_line))
             .on_action(cx.listener(Self::toggle_pan))
             .on_action(cx.listener(Self::toggle_select))
@@ -379,5 +467,160 @@ mod tests {
 
         // Verify paint_canvas & render succeed at extreme zoom.
         window.draw();
+    }
+
+    #[test]
+    fn cursor_reflects_active_tool_and_pan_state() {
+        let (_app, mut window) = open_canvas();
+
+        window.read(|view, _| {
+            assert_eq!(view.current_cursor(), CursorStyle::OpenHand);
+        });
+
+        window.simulate_mouse_down(point(px(100.0), px(100.0)), MouseButton::Left);
+        window.read(|view, _| {
+            assert_eq!(view.current_cursor(), CursorStyle::ClosedHand);
+        });
+
+        window.simulate_mouse_up(point(px(100.0), px(100.0)), MouseButton::Left);
+        window.read(|view, _| {
+            assert_eq!(view.current_cursor(), CursorStyle::OpenHand);
+        });
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::DrawLine;
+            cx.notify();
+        });
+        window.draw();
+        window.read(|view, _| {
+            assert_eq!(view.current_cursor(), CursorStyle::Crosshair);
+        });
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::Select;
+            cx.notify();
+        });
+        window.draw();
+        window.read(|view, _| {
+            assert_eq!(view.current_cursor(), CursorStyle::Arrow);
+        });
+    }
+
+    #[test]
+    fn select_tool_hover_changes_cursor_only_over_shapes() {
+        let (_app, mut window) = open_canvas();
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::Select;
+            cx.notify();
+        });
+        window.draw();
+
+        // Empty canvas space -> Arrow.
+        window.simulate_mouse_move(point(px(10.0), px(10.0)));
+        window.read(|view, _| {
+            assert_eq!(view.hovered_shape, None);
+            assert_eq!(view.current_cursor(), CursorStyle::Arrow);
+        });
+
+        // Default rect spans (50, 50) to (190, 140) -> PointingHand.
+        window.simulate_mouse_move(point(px(100.0), px(90.0)));
+        window.read(|view, _| {
+            assert_eq!(view.hovered_shape, Some(0));
+            assert_eq!(view.current_cursor(), CursorStyle::PointingHand);
+        });
+
+        // Default line spans (50, 180) to (260, 240) -> midpoint (155, 210).
+        window.simulate_mouse_move(point(px(155.0), px(210.0)));
+        window.read(|view, _| {
+            assert_eq!(view.hovered_shape, Some(1));
+            assert_eq!(view.current_cursor(), CursorStyle::PointingHand);
+        });
+
+        // Back to empty space -> Arrow.
+        window.simulate_mouse_move(point(px(400.0), px(400.0)));
+        window.read(|view, _| {
+            assert_eq!(view.hovered_shape, None);
+            assert_eq!(view.current_cursor(), CursorStyle::Arrow);
+        });
+    }
+
+    #[test]
+    fn select_tool_drags_rect_line_and_freehand_and_stops_on_mouse_up() {
+        let (_app, mut window) = open_canvas();
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::Select;
+            cx.notify();
+        });
+        window.draw();
+
+        // Drag default rect (origin 50, 50) by (+20, +15), then +10, +5 on mouse up.
+        window.simulate_mouse_down(point(px(100.0), px(90.0)), MouseButton::Left);
+        window.read(|view, _| {
+            assert!(view.is_dragging);
+            assert_eq!(view.selected_shape, Some(0));
+            assert_eq!(view.current_cursor(), CursorStyle::ClosedHand);
+        });
+        window.simulate_mouse_move(point(px(120.0), px(105.0)));
+        window.simulate_mouse_up(point(px(130.0), px(110.0)), MouseButton::Left);
+        // Moving after mouse up must not keep dragging.
+        window.simulate_mouse_move(point(px(200.0), px(200.0)));
+
+        window.read(|view, _| {
+            assert!(!view.is_dragging);
+            match &view.data.shapes[0] {
+                Shape::Rect { origin, .. } => assert_eq!(*origin, point(80.0, 70.0)),
+                _ => unreachable!(),
+            }
+        });
+
+        // Drag default line ((50, 180) -> (260, 240)) from midpoint (155, 210) by (+10, -20).
+        window.simulate_mouse_down(point(px(155.0), px(210.0)), MouseButton::Left);
+        window.simulate_mouse_move(point(px(165.0), px(190.0)));
+        window.simulate_mouse_up(point(px(165.0), px(190.0)), MouseButton::Left);
+        window.read(|view, _| match &view.data.shapes[1] {
+            Shape::Line { start, end } => {
+                assert_eq!(*start, point(60.0, 160.0));
+                assert_eq!(*end, point(270.0, 220.0));
+            }
+            _ => unreachable!(),
+        });
+
+        // Drag default freehand (starts at (60, 280)) by (+15, +25).
+        window.simulate_mouse_down(point(px(60.0), px(280.0)), MouseButton::Left);
+        window.simulate_mouse_move(point(px(75.0), px(305.0)));
+        window.simulate_mouse_up(point(px(75.0), px(305.0)), MouseButton::Left);
+        window.read(|view, _| match &view.data.shapes[2] {
+            Shape::Freehand { points } => {
+                assert_eq!(points[0], point(75.0, 305.0));
+                assert_eq!(points[1], point(125.0, 285.0));
+                assert_eq!(points[2], point(175.0, 335.0));
+                assert_eq!(points[3], point(235.0, 310.0));
+            }
+            _ => unreachable!(),
+        });
+    }
+
+    #[test]
+    fn select_tool_drag_respects_zoom_level() {
+        let (_app, mut window) = open_canvas();
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::Select;
+            view.data.zoom = 2.0;
+            cx.notify();
+        });
+        window.draw();
+
+        // Rect (50, 50)..(190, 140) in world -> (100, 100)..(380, 280) on screen at zoom 2.0.
+        window.simulate_mouse_down(point(px(150.0), px(150.0)), MouseButton::Left);
+        window.simulate_mouse_move(point(px(190.0), px(170.0)));
+        window.simulate_mouse_up(point(px(190.0), px(170.0)), MouseButton::Left);
+
+        window.read(|view, _| match &view.data.shapes[0] {
+            Shape::Rect { origin, .. } => assert_eq!(*origin, point(70.0, 60.0)),
+            _ => unreachable!(),
+        });
     }
 }

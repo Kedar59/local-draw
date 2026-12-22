@@ -67,7 +67,93 @@ pub enum Shape {
     },
 }
 
+fn point_to_segment_distance(p: Point<f32>, a: Point<f32>, b: Point<f32>) -> f32 {
+    let ab_x = b.x - a.x;
+    let ab_y = b.y - a.y;
+    let ab_len_sq = ab_x * ab_x + ab_y * ab_y;
+    let t = if ab_len_sq <= f32::EPSILON {
+        0.0
+    } else {
+        (((p.x - a.x) * ab_x + (p.y - a.y) * ab_y) / ab_len_sq).clamp(0.0, 1.0)
+    };
+    let proj_x = a.x + t * ab_x;
+    let proj_y = a.y + t * ab_y;
+    let dx = p.x - proj_x;
+    let dy = p.y - proj_y;
+    (dx * dx + dy * dy).sqrt()
+}
+
+impl Shape {
+    /// Returns `true` if `world_point` hits this shape within `tolerance` world units.
+    pub fn hit_test(&self, world_point: Point<f32>, tolerance: f32) -> bool {
+        match self {
+            Shape::Rect {
+                origin,
+                width,
+                height,
+            } => {
+                let min_x = origin.x.min(origin.x + width);
+                let max_x = origin.x.max(origin.x + width);
+                let min_y = origin.y.min(origin.y + height);
+                let max_y = origin.y.max(origin.y + height);
+                world_point.x >= min_x
+                    && world_point.x <= max_x
+                    && world_point.y >= min_y
+                    && world_point.y <= max_y
+            }
+            Shape::Line { start, end } => {
+                point_to_segment_distance(world_point, *start, *end) <= tolerance
+            }
+            Shape::Freehand { points } => match points.as_slice() {
+                [] => false,
+                [only] => point_to_segment_distance(world_point, *only, *only) <= tolerance,
+                _ => points
+                    .windows(2)
+                    .any(|seg| point_to_segment_distance(world_point, seg[0], seg[1]) <= tolerance),
+            },
+        }
+    }
+
+    /// Translates this shape by `delta` in world coordinates.
+    pub fn translate(&mut self, delta: Point<f32>) {
+        match self {
+            Shape::Rect { origin, .. } => {
+                origin.x += delta.x;
+                origin.y += delta.y;
+            }
+            Shape::Line { start, end } => {
+                start.x += delta.x;
+                start.y += delta.y;
+                end.x += delta.x;
+                end.y += delta.y;
+            }
+            Shape::Freehand { points } => {
+                for p in points {
+                    p.x += delta.x;
+                    p.y += delta.y;
+                }
+            }
+        }
+    }
+}
+
 impl CanvasData {
+    /// Returns the index of the topmost shape hit by `world_point`, scaling
+    /// `screen_tolerance_px` into world units using the current zoom level.
+    pub fn hit_test_shape(
+        &self,
+        world_point: Point<f32>,
+        screen_tolerance_px: f32,
+    ) -> Option<usize> {
+        let tolerance = screen_tolerance_px / self.zoom;
+        self.shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, shape)| shape.hit_test(world_point, tolerance))
+            .map(|(idx, _)| idx)
+    }
+
     /// Convert a point from infinite canvas (world) coordinates to screen coordinates.
     pub fn world_to_screen(&self, world: Point<f32>) -> Point<f32> {
         point(
@@ -188,5 +274,137 @@ mod tests {
         assert!(!changed);
         assert_eq!(data.zoom, MAX_ZOOM);
         assert_eq!(data.offset, point(12.0, 34.0));
+    }
+
+    #[test]
+    fn hit_test_rect_inside_and_outside() {
+        let rect = Shape::Rect {
+            origin: point(50.0, 50.0),
+            width: 100.0,
+            height: 60.0,
+        };
+        assert!(rect.hit_test(point(75.0, 80.0), 0.0));
+        assert!(rect.hit_test(point(50.0, 50.0), 0.0));
+        assert!(!rect.hit_test(point(49.0, 80.0), 0.0));
+        assert!(!rect.hit_test(point(151.0, 80.0), 0.0));
+
+        // Negative width/height is normalized properly.
+        let flipped = Shape::Rect {
+            origin: point(150.0, 110.0),
+            width: -100.0,
+            height: -60.0,
+        };
+        assert!(flipped.hit_test(point(75.0, 80.0), 0.0));
+        assert!(!flipped.hit_test(point(200.0, 80.0), 0.0));
+    }
+
+    #[test]
+    fn hit_test_line_within_and_outside_tolerance() {
+        let line = Shape::Line {
+            start: point(0.0, 0.0),
+            end: point(100.0, 0.0),
+        };
+        assert!(line.hit_test(point(50.0, 4.0), 6.0));
+        assert!(line.hit_test(point(-3.0, 0.0), 6.0));
+        assert!(!line.hit_test(point(50.0, 7.0), 6.0));
+        assert!(!line.hit_test(point(108.0, 0.0), 6.0));
+    }
+
+    #[test]
+    fn hit_test_freehand_segment() {
+        let freehand = Shape::Freehand {
+            points: vec![point(0.0, 0.0), point(50.0, 0.0), point(50.0, 50.0)],
+        };
+        assert!(freehand.hit_test(point(25.0, 3.0), 6.0));
+        assert!(freehand.hit_test(point(53.0, 25.0), 6.0));
+        assert!(!freehand.hit_test(point(25.0, 25.0), 6.0));
+    }
+
+    #[test]
+    fn hit_test_returns_topmost_overlapping_shape() {
+        let data = CanvasData {
+            zoom: 1.0,
+            offset: point(0.0, 0.0),
+            shapes: vec![
+                Shape::Rect {
+                    origin: point(0.0, 0.0),
+                    width: 100.0,
+                    height: 100.0,
+                },
+                Shape::Line {
+                    start: point(0.0, 50.0),
+                    end: point(100.0, 50.0),
+                },
+            ],
+        };
+        assert_eq!(data.hit_test_shape(point(50.0, 50.0), 6.0), Some(1));
+        assert_eq!(data.hit_test_shape(point(50.0, 10.0), 6.0), Some(0));
+        assert_eq!(data.hit_test_shape(point(200.0, 200.0), 6.0), None);
+    }
+
+    #[test]
+    fn hit_test_tolerance_scales_with_zoom() {
+        let mut data = CanvasData {
+            zoom: 2.0,
+            offset: point(0.0, 0.0),
+            shapes: vec![Shape::Line {
+                start: point(0.0, 0.0),
+                end: point(100.0, 0.0),
+            }],
+        };
+        // At zoom 2.0, 6px screen tolerance is 3.0 world units.
+        assert_eq!(data.hit_test_shape(point(50.0, 2.5), 6.0), Some(0));
+        assert_eq!(data.hit_test_shape(point(50.0, 4.0), 6.0), None);
+
+        // At zoom 0.5, 6px screen tolerance is 12.0 world units.
+        data.zoom = 0.5;
+        assert_eq!(data.hit_test_shape(point(50.0, 10.0), 6.0), Some(0));
+        assert_eq!(data.hit_test_shape(point(50.0, 13.0), 6.0), None);
+    }
+
+    #[test]
+    fn translate_shifts_rect_line_and_freehand() {
+        let mut rect = Shape::Rect {
+            origin: point(10.0, 20.0),
+            width: 100.0,
+            height: 50.0,
+        };
+        rect.translate(point(5.0, -3.0));
+        match rect {
+            Shape::Rect {
+                origin,
+                width,
+                height,
+            } => {
+                assert_eq!(origin, point(15.0, 17.0));
+                assert_eq!(width, 100.0);
+                assert_eq!(height, 50.0);
+            }
+            _ => unreachable!(),
+        }
+
+        let mut line = Shape::Line {
+            start: point(0.0, 0.0),
+            end: point(40.0, 30.0),
+        };
+        line.translate(point(-10.0, 20.0));
+        match line {
+            Shape::Line { start, end } => {
+                assert_eq!(start, point(-10.0, 20.0));
+                assert_eq!(end, point(30.0, 50.0));
+            }
+            _ => unreachable!(),
+        }
+
+        let mut freehand = Shape::Freehand {
+            points: vec![point(1.0, 2.0), point(3.0, 4.0)],
+        };
+        freehand.translate(point(10.0, -5.0));
+        match freehand {
+            Shape::Freehand { points } => {
+                assert_eq!(points, vec![point(11.0, -3.0), point(13.0, -1.0)]);
+            }
+            _ => unreachable!(),
+        }
     }
 }
