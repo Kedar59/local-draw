@@ -1,13 +1,22 @@
-use super::data::{CanvasData, Shape, Tool, PointerEvent};
+use super::data::{normalize_rect, CanvasData, PointerEvent, Shape, Tool};
 use gpui::{
-    actions, canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, CursorStyle,
-    FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathBuilder, Pixels, Point, ScrollEvent, Window,
+    actions, canvas, div, outline, point, prelude::*, px, rgb, size, BorderStyle, Bounds, Context,
+    CursorStyle, FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent, Window,
 };
 
 const HIT_TEST_TOLERANCE_PX: f32 = 6.0;
 
-actions!(canvas, [TogglePan, ToggleDrawLine, ToggleSelect]);
+actions!(
+    canvas,
+    [
+        TogglePan,
+        ToggleDrawLine,
+        ToggleSelect,
+        ToggleDrawRect,
+        ToggleDrawCircle
+    ]
+);
 
 pub struct CanvasView {
     data: CanvasData,
@@ -79,7 +88,9 @@ impl CanvasView {
         match self.tool {
             Tool::Pan => self.handle_panning(event, cx),
             Tool::DrawLine => self.handle_draw_line(event, cx),
-            Tool::Select => self.handle_select(event,cx)
+            Tool::Select => self.handle_select(event, cx),
+            Tool::DrawRect => self.handle_draw_box(event, false, cx),
+            Tool::DrawCircle => self.handle_draw_box(event, true, cx),
         }
     }
     
@@ -92,7 +103,7 @@ impl CanvasView {
                     CursorStyle::OpenHand
                 }
             }
-            Tool::DrawLine => CursorStyle::Crosshair,
+            Tool::DrawLine | Tool::DrawRect | Tool::DrawCircle => CursorStyle::Crosshair,
             Tool::Select => {
                 if self.is_dragging {
                     CursorStyle::ClosedHand
@@ -151,6 +162,81 @@ impl CanvasView {
                         	start,
                             end: final_end,
                         });
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn handle_draw_box(
+        &mut self,
+        event: PointerEvent<'_>,
+        is_circle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PointerEvent::Down(e) => {
+                let origin = self.screen_to_world_px(e.position);
+                let shape = if is_circle {
+                    Shape::Circle {
+                        origin,
+                        width: 0.0,
+                        height: 0.0,
+                    }
+                } else {
+                    Shape::Rect {
+                        origin,
+                        width: 0.0,
+                        height: 0.0,
+                    }
+                };
+                self.draft_shape = Some(shape);
+                cx.notify();
+            }
+            PointerEvent::Move(e) => {
+                let current = self.screen_to_world_px(e.position);
+                if let Some(
+                    Shape::Rect {
+                        origin,
+                        width,
+                        height,
+                    }
+                    | Shape::Circle {
+                        origin,
+                        width,
+                        height,
+                    },
+                ) = &mut self.draft_shape
+                {
+                    *width = current.x - origin.x;
+                    *height = current.y - origin.y;
+                    cx.notify();
+                }
+            }
+            PointerEvent::Up(e) => {
+                let final_pt = self.screen_to_world_px(e.position);
+                if let Some(
+                    Shape::Rect { origin, .. } | Shape::Circle { origin, .. },
+                ) = self.draft_shape.take()
+                {
+                    let (norm_origin, norm_w, norm_h) =
+                        normalize_rect(origin, final_pt.x - origin.x, final_pt.y - origin.y);
+                    if norm_w > 0.0 && norm_h > 0.0 {
+                        let shape = if is_circle {
+                            Shape::Circle {
+                                origin: norm_origin,
+                                width: norm_w,
+                                height: norm_h,
+                            }
+                        } else {
+                            Shape::Rect {
+                                origin: norm_origin,
+                                width: norm_w,
+                                height: norm_h,
+                            }
+                        };
+                        self.data.shapes.push(shape);
                     }
                     cx.notify();
                 }
@@ -261,6 +347,34 @@ impl CanvasView {
         self.is_dragging = false;
         cx.notify();
     }
+    fn toggle_draw_rect(
+        &mut self,
+        _: &ToggleDrawRect,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tool = Tool::DrawRect;
+        self.is_panning = false;
+        self.draft_shape = None;
+        self.hovered_shape = None;
+        self.selected_shape = None;
+        self.is_dragging = false;
+        cx.notify();
+    }
+    fn toggle_draw_circle(
+        &mut self,
+        _: &ToggleDrawCircle,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tool = Tool::DrawCircle;
+        self.is_panning = false;
+        self.draft_shape = None;
+        self.hovered_shape = None;
+        self.selected_shape = None;
+        self.is_dragging = false;
+        cx.notify();
+    }
     fn _draw_canvas(&mut self, _bounds: gpui::Bounds<Pixels>, _window: &mut Window) {
         // Apply screen_point = (world_point * self.data.zoom) + self.data.offset when painting here
     }
@@ -277,11 +391,56 @@ impl CanvasView {
                 width,
                 height,
             } => {
-                let rect = Bounds::new(
-                    to_screen(*origin),
-                    size(px(width * zoom), px(height * zoom)),
+                let (top_left, w, h) = normalize_rect(*origin, *width, *height);
+                let rect = Bounds::new(to_screen(top_left), size(px(w * zoom), px(h * zoom)));
+                window.paint_quad(
+                    outline(rect, rgb(0x3b82f6), BorderStyle::Solid).border_widths(px(2.0 * zoom)),
                 );
-                window.paint_quad(fill(rect, rgb(0x3b82f6)));
+            }
+            Shape::Circle {
+                origin,
+                width,
+                height,
+            } => {
+                let (top_left, w, h) = normalize_rect(*origin, *width, *height);
+                if w <= 0.0 || h <= 0.0 {
+                    return;
+                }
+                // 4-segment cubic Bézier approximation of a true ellipse.
+                const KAPPA: f32 = 0.55228475;
+                let rx = w * 0.5;
+                let ry = h * 0.5;
+                let cx = top_left.x + rx;
+                let cy = top_left.y + ry;
+                let ox = rx * KAPPA;
+                let oy = ry * KAPPA;
+
+                let mut path_builder = PathBuilder::stroke(px(2.0 * zoom));
+                path_builder.move_to(to_screen(point(cx, cy - ry)));
+                path_builder.cubic_bezier_to(
+                    to_screen(point(cx + rx, cy)),
+                    to_screen(point(cx + ox, cy - ry)),
+                    to_screen(point(cx + rx, cy - oy)),
+                );
+                path_builder.cubic_bezier_to(
+                    to_screen(point(cx, cy + ry)),
+                    to_screen(point(cx + rx, cy + oy)),
+                    to_screen(point(cx + ox, cy + ry)),
+                );
+                path_builder.cubic_bezier_to(
+                    to_screen(point(cx - rx, cy)),
+                    to_screen(point(cx - ox, cy + ry)),
+                    to_screen(point(cx - rx, cy + oy)),
+                );
+                path_builder.cubic_bezier_to(
+                    to_screen(point(cx, cy - ry)),
+                    to_screen(point(cx - rx, cy - oy)),
+                    to_screen(point(cx - ox, cy - ry)),
+                );
+                path_builder.close();
+                if let Ok(path) = path_builder.build() {
+                    window.paint_path(path, rgb(0xa855f7));
+                }
             }
             Shape::Line { start, end } => {
                 let mut path_builder = PathBuilder::stroke(px(3.0 * zoom));
@@ -350,6 +509,8 @@ impl Render for CanvasView {
             .on_action(cx.listener(Self::toggle_draw_line))
             .on_action(cx.listener(Self::toggle_pan))
             .on_action(cx.listener(Self::toggle_select))
+            .on_action(cx.listener(Self::toggle_draw_rect))
+            .on_action(cx.listener(Self::toggle_draw_circle))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
@@ -504,6 +665,24 @@ mod tests {
         window.read(|view, _| {
             assert_eq!(view.current_cursor(), CursorStyle::Arrow);
         });
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::DrawRect;
+            cx.notify();
+        });
+        window.draw();
+        window.read(|view, _| {
+            assert_eq!(view.current_cursor(), CursorStyle::Crosshair);
+        });
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::DrawCircle;
+            cx.notify();
+        });
+        window.draw();
+        window.read(|view, _| {
+            assert_eq!(view.current_cursor(), CursorStyle::Crosshair);
+        });
     }
 
     #[test]
@@ -620,6 +799,104 @@ mod tests {
 
         window.read(|view, _| match &view.data.shapes[0] {
             Shape::Rect { origin, .. } => assert_eq!(*origin, point(70.0, 60.0)),
+            _ => unreachable!(),
+        });
+    }
+
+    #[test]
+    fn draw_rect_creates_normalized_shape_and_ignores_zero_size() {
+        let (_app, mut window) = open_canvas();
+        let initial_len = window.read(|view, _| view.data.shapes.len());
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::DrawRect;
+            cx.notify();
+        });
+        window.draw();
+
+        // Zero-area click should not commit a shape.
+        window.simulate_mouse_down(point(px(300.0), px(300.0)), MouseButton::Left);
+        window.simulate_mouse_up(point(px(300.0), px(300.0)), MouseButton::Left);
+        window.read(|view, _| {
+            assert!(view.draft_shape.is_none());
+            assert_eq!(view.data.shapes.len(), initial_len);
+        });
+
+        // Dragging up-left should normalize origin and size.
+        window.simulate_mouse_down(point(px(400.0), px(350.0)), MouseButton::Left);
+        window.simulate_mouse_move(point(px(320.0), px(300.0)));
+        window.draw();
+        window.simulate_mouse_up(point(px(320.0), px(300.0)), MouseButton::Left);
+
+        window.read(|view, _| {
+            assert!(view.draft_shape.is_none());
+            assert_eq!(view.data.shapes.len(), initial_len + 1);
+            match view.data.shapes.last().unwrap() {
+                Shape::Rect {
+                    origin,
+                    width,
+                    height,
+                } => {
+                    assert_eq!(*origin, point(320.0, 300.0));
+                    assert_eq!(*width, 80.0);
+                    assert_eq!(*height, 50.0);
+                }
+                _ => unreachable!(),
+            }
+        });
+    }
+
+    #[test]
+    fn draw_circle_creates_normalized_shape_and_is_selectable() {
+        let (_app, mut window) = open_canvas();
+        let initial_len = window.read(|view, _| view.data.shapes.len());
+
+        window.update(|view, _window, cx| {
+            view.tool = Tool::DrawCircle;
+            cx.notify();
+        });
+        window.draw();
+
+        // Draw a 100x60 pill/ellipse shape.
+        window.simulate_mouse_down(point(px(300.0), px(300.0)), MouseButton::Left);
+        window.simulate_mouse_move(point(px(400.0), px(360.0)));
+        window.draw();
+        window.simulate_mouse_up(point(px(400.0), px(360.0)), MouseButton::Left);
+
+        window.read(|view, _| {
+            assert!(view.draft_shape.is_none());
+            assert_eq!(view.data.shapes.len(), initial_len + 1);
+            match view.data.shapes.last().unwrap() {
+                Shape::Circle {
+                    origin,
+                    width,
+                    height,
+                } => {
+                    assert_eq!(*origin, point(300.0, 300.0));
+                    assert_eq!(*width, 100.0);
+                    assert_eq!(*height, 60.0);
+                }
+                _ => unreachable!(),
+            }
+        });
+
+        // Switch to Select, verify corner misses and center hits/drags.
+        window.update(|view, _window, cx| {
+            view.tool = Tool::Select;
+            cx.notify();
+        });
+        window.draw();
+
+        window.simulate_mouse_move(point(px(302.0), px(302.0)));
+        window.read(|view, _| {
+            assert_eq!(view.hovered_shape, None);
+        });
+
+        window.simulate_mouse_down(point(px(350.0), px(330.0)), MouseButton::Left);
+        window.simulate_mouse_move(point(px(370.0), px(345.0)));
+        window.simulate_mouse_up(point(px(370.0), px(345.0)), MouseButton::Left);
+        window.read(|view, _| match view.data.shapes.last().unwrap() {
+            Shape::Circle { origin, .. } => assert_eq!(*origin, point(320.0, 315.0)),
             _ => unreachable!(),
         });
     }

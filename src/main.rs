@@ -1,5 +1,7 @@
 mod canvas;
-use canvas::view::{CanvasView, ToggleDrawLine, TogglePan, ToggleSelect};
+use canvas::view::{
+    CanvasView, ToggleDrawCircle, ToggleDrawLine, ToggleDrawRect, TogglePan, ToggleSelect,
+};
 use gpui::{
 	App, AppContext, Bounds, Context, CursorHideMode, Focusable, KeyBinding, QuitMode, TaskExt, Window, WindowBounds, WindowOptions, px, size,
 };
@@ -23,6 +25,8 @@ fn on_app_launch(cx: &mut App) {
         KeyBinding::new("space", TogglePan, Some("Canvas")),
         KeyBinding::new("1", ToggleDrawLine, Some("Canvas")),
         KeyBinding::new("2", ToggleSelect, Some("Canvas")),
+        KeyBinding::new("3", ToggleDrawRect, Some("Canvas")),
+        KeyBinding::new("4", ToggleDrawCircle, Some("Canvas")),
     ]);
     cx.open_window(
         WindowOptions {

@@ -42,7 +42,9 @@ impl Default for CanvasData {
 pub enum Tool{
 	Pan,
 	DrawLine,
-	Select
+	Select,
+	DrawRect,
+	DrawCircle,
 }
 
 pub enum PointerEvent<'a> {
@@ -58,6 +60,11 @@ pub enum Shape {
         width: f32,
         height: f32,
     },
+    Circle {
+        origin: Point<f32>,
+        width: f32,
+        height: f32,
+    },
     Line {
         start: Point<f32>,
         end: Point<f32>,
@@ -65,6 +72,13 @@ pub enum Shape {
     Freehand {
         points: Vec<Point<f32>>,
     },
+}
+
+/// Returns `(top_left_origin, non_negative_width, non_negative_height)`.
+pub fn normalize_rect(origin: Point<f32>, width: f32, height: f32) -> (Point<f32>, f32, f32) {
+    let min_x = origin.x.min(origin.x + width);
+    let min_y = origin.y.min(origin.y + height);
+    (point(min_x, min_y), width.abs(), height.abs())
 }
 
 fn point_to_segment_distance(p: Point<f32>, a: Point<f32>, b: Point<f32>) -> f32 {
@@ -92,14 +106,26 @@ impl Shape {
                 width,
                 height,
             } => {
-                let min_x = origin.x.min(origin.x + width);
-                let max_x = origin.x.max(origin.x + width);
-                let min_y = origin.y.min(origin.y + height);
-                let max_y = origin.y.max(origin.y + height);
-                world_point.x >= min_x
-                    && world_point.x <= max_x
-                    && world_point.y >= min_y
-                    && world_point.y <= max_y
+                let (top_left, w, h) = normalize_rect(*origin, *width, *height);
+                world_point.x >= top_left.x
+                    && world_point.x <= top_left.x + w
+                    && world_point.y >= top_left.y
+                    && world_point.y <= top_left.y + h
+            }
+            Shape::Circle {
+                origin,
+                width,
+                height,
+            } => {
+                let (top_left, w, h) = normalize_rect(*origin, *width, *height);
+                if w <= 0.0 || h <= 0.0 {
+                    return false;
+                }
+                let rx = w * 0.5;
+                let ry = h * 0.5;
+                let nx = (world_point.x - (top_left.x + rx)) / rx;
+                let ny = (world_point.y - (top_left.y + ry)) / ry;
+                nx * nx + ny * ny <= 1.0
             }
             Shape::Line { start, end } => {
                 point_to_segment_distance(world_point, *start, *end) <= tolerance
@@ -117,7 +143,7 @@ impl Shape {
     /// Translates this shape by `delta` in world coordinates.
     pub fn translate(&mut self, delta: Point<f32>) {
         match self {
-            Shape::Rect { origin, .. } => {
+            Shape::Rect { origin, .. } | Shape::Circle { origin, .. } => {
                 origin.x += delta.x;
                 origin.y += delta.y;
             }
@@ -299,6 +325,62 @@ mod tests {
     }
 
     #[test]
+    fn normalize_rect_handles_all_quadrants() {
+        assert_eq!(
+            normalize_rect(point(10.0, 20.0), 30.0, 40.0),
+            (point(10.0, 20.0), 30.0, 40.0)
+        );
+        assert_eq!(
+            normalize_rect(point(40.0, 60.0), -30.0, -40.0),
+            (point(10.0, 20.0), 30.0, 40.0)
+        );
+        assert_eq!(
+            normalize_rect(point(40.0, 20.0), -30.0, 40.0),
+            (point(10.0, 20.0), 30.0, 40.0)
+        );
+        assert_eq!(
+            normalize_rect(point(10.0, 60.0), 30.0, -40.0),
+            (point(10.0, 20.0), 30.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn hit_test_circle_inside_outside_and_corners() {
+        // Perfect circle centered at (50, 50) with radius 50.
+        let circle = Shape::Circle {
+            origin: point(0.0, 0.0),
+            width: 100.0,
+            height: 100.0,
+        };
+        assert!(circle.hit_test(point(50.0, 50.0), 0.0));
+        assert!(circle.hit_test(point(50.0, 0.0), 0.0));
+        // Corner of bounding box is outside the circular radius.
+        assert!(!circle.hit_test(point(5.0, 5.0), 0.0));
+        assert!(!circle.hit_test(point(101.0, 50.0), 0.0));
+
+        // Negative width/height is normalized properly.
+        let flipped = Shape::Circle {
+            origin: point(100.0, 100.0),
+            width: -100.0,
+            height: -100.0,
+        };
+        assert!(flipped.hit_test(point(50.0, 50.0), 0.0));
+        assert!(!flipped.hit_test(point(5.0, 5.0), 0.0));
+
+        // Non-square true ellipse: 200x60 (rx = 100, ry = 30, center = (100, 30)).
+        let ellipse = Shape::Circle {
+            origin: point(0.0, 0.0),
+            width: 200.0,
+            height: 60.0,
+        };
+        assert!(ellipse.hit_test(point(100.0, 5.0), 0.0));
+        assert!(ellipse.hit_test(point(2.0, 30.0), 0.0));
+        // Point (10, 10) is inside a pill/stadium of the same bounds, but outside the true ellipse.
+        assert!(!ellipse.hit_test(point(10.0, 10.0), 0.0));
+        assert!(!ellipse.hit_test(point(2.0, 2.0), 0.0));
+    }
+
+    #[test]
     fn hit_test_line_within_and_outside_tolerance() {
         let line = Shape::Line {
             start: point(0.0, 0.0),
@@ -403,6 +485,25 @@ mod tests {
         match freehand {
             Shape::Freehand { points } => {
                 assert_eq!(points, vec![point(11.0, -3.0), point(13.0, -1.0)]);
+            }
+            _ => unreachable!(),
+        }
+
+        let mut circle = Shape::Circle {
+            origin: point(10.0, 20.0),
+            width: 80.0,
+            height: 40.0,
+        };
+        circle.translate(point(-4.0, 6.0));
+        match circle {
+            Shape::Circle {
+                origin,
+                width,
+                height,
+            } => {
+                assert_eq!(origin, point(6.0, 26.0));
+                assert_eq!(width, 80.0);
+                assert_eq!(height, 40.0);
             }
             _ => unreachable!(),
         }
